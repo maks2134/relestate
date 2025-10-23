@@ -1,47 +1,93 @@
 package main
 
 import (
+	"context"
 	"log"
-	"os"
 	"time"
 
-	"bytes"
 	"github.com/gofiber/fiber/v2"
-	"io"
-	"net/http"
+	"google.golang.org/grpc"
+	"yourorg/yourrepo/internal/proto/authpb"
 )
 
 func main() {
-	authAddr := os.Getenv("AUTH_HTTP_ADDR")
-	if authAddr == "" {
-		authAddr = "http://auth-service:8081"
+	conn, err := grpc.Dial("auth-service:50051", grpc.WithInsecure(), grpc.WithBlock())
+	if err != nil {
+		log.Fatalf("did not connect: %v", err)
 	}
+	defer conn.Close()
 
+	client := authpb.NewAuthServiceClient(conn)
 	app := fiber.New()
 
 	app.Post("/api/register", func(c *fiber.Ctx) error {
-		resp, err := http.Post(authAddr+"/register", "application/json", bytes.NewReader(c.Body()))
-		if err != nil {
-			return c.Status(502).JSON(fiber.Map{"error": "bad gateway"})
+		var body struct {
+			Email    string `json:"email"`
+			Password string `json:"password"`
+			Name     string `json:"name"`
 		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		return c.Status(resp.StatusCode).Send(b)
+		if err := c.BodyParser(&body); err != nil {
+			return c.Status(400).JSON(fiber.Map{"error": "bad request"})
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+
+		resp, err := client.Register(ctx, &authpb.RegisterRequest{
+			Email:    body.Email,
+			Password: body.Password,
+			Name:     body.Name,
+		})
+		if err != nil {
+			return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		}
+		return c.JSON(resp)
 	})
 
 	app.Post("/api/login", func(c *fiber.Ctx) error {
-		resp, err := http.Post(authAddr+"/login", "application/json", bytes.NewReader(c.Body()))
-		if err != nil {
-			return c.Status(502).JSON(fiber.Map{"error": "bad gateway"})
+		var body struct {
+			Email    string `json:"email"`
+			Password string `json:"password"`
 		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		return c.Status(resp.StatusCode).Send(b)
+		if err := c.BodyParser(&body); err != nil {
+			return c.Status(400).JSON(fiber.Map{"error": "bad request"})
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+
+		resp, err := client.Login(ctx, &authpb.LoginRequest{
+			Email:    body.Email,
+			Password: body.Password,
+		})
+		if err != nil {
+			return c.Status(401).JSON(fiber.Map{"error": err.Error()})
+		}
+		return c.JSON(resp)
 	})
 
-	app.Get("/health", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{"status": "gateway ok", "time": time.Now()})
+	app.Post("/api/refresh", func(c *fiber.Ctx) error {
+		var body struct {
+			RefreshToken string `json:"refresh_token"`
+		}
+		if err := c.BodyParser(&body); err != nil {
+			return c.Status(400).JSON(fiber.Map{"error": "bad request"})
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+
+		resp, err := client.Refresh(ctx, &authpb.RefreshRequest{
+			RefreshToken: body.RefreshToken,
+		})
+		if err != nil {
+			return c.Status(401).JSON(fiber.Map{"error": err.Error()})
+		}
+		return c.JSON(resp)
 	})
 
-	log.Fatal(app.Listen(":8080"))
+	log.Println("API Gateway started on :8080")
+	if err := app.Listen(":8080"); err != nil {
+		log.Fatal(err)
+	}
 }

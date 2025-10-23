@@ -1,6 +1,5 @@
 syntax = "proto3";
 package listings;
-option go_package = "github.com/";
 
 import "google/protobuf/timestamp.proto";
 
